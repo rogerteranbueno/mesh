@@ -11,13 +11,15 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: 'Mesh — Find your people. Do your thing.',
-  description: 'Match by what you love, not how you look. Find your people through shared interests.',
-  keywords: ['social', 'interests', 'hobbies', 'community', 'gaming', 'bbq', 'startups', 'music'],
+  description: 'Match por intereses reales. Cannabis, gaming, BBQ, startups, LGBTQ+, desarrollo humano y más.',
+  keywords: ['social', 'intereses', 'comunidad', 'gaming', 'bbq', 'startups', 'cannabis', 'música', 'LGBTQ+', 'México'],
   openGraph: {
-    title: 'Mesh',
-    description: 'Find your people. Do your thing.',
+    title: 'Mesh — Find your people. Do your thing.',
+    description: 'Match por intereses reales. Cannabis, gaming, BBQ, startups, LGBTQ+, desarrollo humano y más.',
     type: 'website',
+    images: [{ url: 'https://mesh-smoky.vercel.app/og-image.png' }],
   },
+  manifest: '/manifest.json',
 };
 
 export default function RootLayout({
@@ -27,6 +29,16 @@ export default function RootLayout({
 }) {
   return (
     <html lang="es" className={inter.variable}>
+      <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+        <meta name="theme-color" content="#7c3aed" />
+        <meta name="apple-mobile-web-app-capable" content="yes" />
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+        <meta property="og:title" content="Mesh — Find your people. Do your thing." />
+        <meta property="og:description" content="Match por intereses reales. Cannabis, gaming, BBQ, startups, LGBTQ+, desarrollo humano y más." />
+        <meta property="og:image" content="https://mesh-smoky.vercel.app/og-image.png" />
+        <link rel="manifest" href="/manifest.json" />
+      </head>
       <body className="bg-mesh-bg text-mesh-text font-sans antialiased">
         {children}
         <Toaster
