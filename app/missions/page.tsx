@@ -1,13 +1,63 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Plus, X } from 'lucide-react';
 import BottomNav from '@/components/BottomNav';
 import MissionCard from '@/components/MissionCard';
 import { MOCK_MISSIONS } from '@/lib/mock-data';
 import { ALL_INTERESTS } from '@/lib/interests';
-import { Mission } from '@/types';
+import { Mission, Interest } from '@/types';
+import { createClient } from '@/lib/supabase/client';
+
+function dicebearUrl(seed: string) {
+  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
+}
+
+function dbToMission(m: Record<string, unknown>): Mission {
+  const dbInterest = m.interest as Record<string, unknown> | null;
+  const creator = m.creator as Record<string, unknown> | null;
+
+  let interest: Interest = { id: 'general', name: 'General', emoji: '✨', color: 'from-mesh-violet to-mesh-cyan' };
+  if (dbInterest) {
+    const slug = dbInterest.slug as string;
+    const local = ALL_INTERESTS.find((i) => i.id === slug);
+    interest = local || {
+      id: slug || (dbInterest.id as string),
+      name: (dbInterest.name as string) || slug,
+      emoji: (dbInterest.emoji as string) || '✨',
+      color: 'from-mesh-violet to-mesh-cyan',
+    };
+  }
+
+  const maxParticipants = (m.max_participants as number) || 10;
+  const participantCount = (m.participant_count as number) || 0;
+
+  return {
+    id: m.id as string,
+    title: m.title as string,
+    description: (m.description as string) || '',
+    interest,
+    host: {
+      id: (creator?.id as string) || 'unknown',
+      name: (creator?.display_name as string) || (creator?.username as string) || 'Anónimo',
+    },
+    when: m.date_time
+      ? new Date(m.date_time as string).toLocaleString('es', {
+          weekday: 'short',
+          day: 'numeric',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : 'Por definir',
+    where: (m.location as string) || 'Por definir',
+    spotsLeft: Math.max(0, maxParticipants - participantCount),
+    totalSpots: maxParticipants,
+    tags: [],
+    createdAt: m.created_at as string,
+  };
+}
 
 export default function MissionsPage() {
   const [filterInterest, setFilterInterest] = useState<string | null>(null);
@@ -20,8 +70,41 @@ export default function MissionsPage() {
     spots: '10',
     interestId: '',
   });
-  const [missions, setMissions] = useState<Mission[]>(MOCK_MISSIONS);
+  const [missions, setMissions] = useState<Mission[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
   const [created, setCreated] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true);
+      const supabase = createClient();
+
+      const { data: { user } } = await supabase.auth.getUser();
+      setIsLoggedIn(!!user);
+      if (user) setCurrentUserId(user.id);
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: dbMissions } = await (supabase as any)
+        .from('missions')
+        .select('*, interest:interests(*), creator:profiles(id, username, display_name)')
+        .eq('is_public', true)
+        .eq('status', 'open')
+        .order('date_time', { ascending: true });
+
+      if (dbMissions && (dbMissions as unknown[]).length > 0) {
+        setMissions((dbMissions as unknown[]).map((m) => dbToMission(m as Record<string, unknown>)));
+      } else {
+        setMissions(MOCK_MISSIONS);
+      }
+
+      setLoading(false);
+    };
+
+    load();
+  }, []);
 
   const filtered = filterInterest
     ? missions.filter((m) => m.interest.id === filterInterest)
@@ -31,29 +114,88 @@ export default function MissionsPage() {
     missions.some((m) => m.interest.id === i.id),
   );
 
-  const handleCreate = () => {
+  const handleCreate = async () => {
     if (!newMission.title || !newMission.interestId) return;
-    const interest = ALL_INTERESTS.find((i) => i.id === newMission.interestId)!;
-    const mission: Mission = {
-      id: `m_${Date.now()}`,
-      title: newMission.title,
-      description: newMission.description,
-      interest,
-      host: { name: 'Tú', id: 'me' },
-      when: newMission.when || 'Por definir',
-      where: newMission.where || 'Por definir',
-      spotsLeft: parseInt(newMission.spots) || 10,
-      totalSpots: parseInt(newMission.spots) || 10,
-      tags: [],
-      createdAt: new Date().toISOString(),
-    };
-    setMissions((prev) => [mission, ...prev]);
-    setCreated(true);
-    setTimeout(() => {
-      setShowCreateModal(false);
-      setCreated(false);
-      setNewMission({ title: '', description: '', when: '', where: '', spots: '10', interestId: '' });
-    }, 1500);
+
+    if (!isLoggedIn) {
+      window.location.href = '/auth';
+      return;
+    }
+
+    setCreating(true);
+    const supabase = createClient();
+
+    // Get interest UUID from slug
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: interestRow } = await (supabase as any)
+      .from('interests')
+      .select('id')
+      .eq('slug', newMission.interestId)
+      .single();
+
+    const interestDbId = (interestRow as { id: string } | null)?.id || null;
+
+    let dateTime: string | null = null;
+    if (newMission.when) {
+      try {
+        dateTime = new Date(newMission.when).toISOString();
+      } catch {
+        dateTime = null;
+      }
+    }
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: createdMission, error } = await (supabase as any)
+      .from('missions')
+      .insert({
+        creator_id: currentUserId!,
+        title: newMission.title,
+        description: newMission.description || null,
+        interest_id: interestDbId,
+        location: newMission.where || null,
+        date_time: dateTime,
+        max_participants: parseInt(newMission.spots) || 10,
+        is_public: true,
+        status: 'open',
+      })
+      .select('*, interest:interests(*), creator:profiles(id, username, display_name)')
+      .single();
+
+    setCreating(false);
+
+    if (!error && createdMission) {
+      const newM = dbToMission(createdMission as Record<string, unknown>);
+      setMissions((prev) => [newM, ...prev]);
+      setCreated(true);
+      setTimeout(() => {
+        setShowCreateModal(false);
+        setCreated(false);
+        setNewMission({ title: '', description: '', when: '', where: '', spots: '10', interestId: '' });
+      }, 1500);
+    } else {
+      // Fallback: add to local state with mock data
+      const interest = ALL_INTERESTS.find((i) => i.id === newMission.interestId)!;
+      const mission: Mission = {
+        id: `m_${Date.now()}`,
+        title: newMission.title,
+        description: newMission.description,
+        interest,
+        host: { name: 'Tú', id: currentUserId || 'me' },
+        when: newMission.when || 'Por definir',
+        where: newMission.where || 'Por definir',
+        spotsLeft: parseInt(newMission.spots) || 10,
+        totalSpots: parseInt(newMission.spots) || 10,
+        tags: [],
+        createdAt: new Date().toISOString(),
+      };
+      setMissions((prev) => [mission, ...prev]);
+      setCreated(true);
+      setTimeout(() => {
+        setShowCreateModal(false);
+        setCreated(false);
+        setNewMission({ title: '', description: '', when: '', where: '', spots: '10', interestId: '' });
+      }, 1500);
+    }
   };
 
   return (
@@ -66,7 +208,7 @@ export default function MissionsPage() {
             <p className="text-mesh-muted text-sm">Planes reales con gente real</p>
           </div>
           <button
-            onClick={() => setShowCreateModal(true)}
+            onClick={() => isLoggedIn ? setShowCreateModal(true) : (window.location.href = '/auth')}
             className="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-mesh-coral to-orange-500 text-white font-semibold text-sm rounded-xl hover:opacity-90 transition-all shadow-lg shadow-mesh-coral/20"
           >
             <Plus size={16} />
@@ -105,17 +247,25 @@ export default function MissionsPage() {
 
       {/* Missions grid */}
       <div className="flex-1 overflow-y-auto px-4 pb-28 space-y-4">
-        <p className="text-xs text-mesh-muted px-1">{filtered.length} misiones activas</p>
-        {filtered.map((mission, i) => (
-          <motion.div
-            key={mission.id}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.05 }}
-          >
-            <MissionCard mission={mission} />
-          </motion.div>
-        ))}
+        {loading ? (
+          <div className="flex items-center justify-center py-16">
+            <div className="w-8 h-8 border-2 border-mesh-violet/30 border-t-mesh-violet rounded-full animate-spin" />
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-mesh-muted px-1">{filtered.length} misiones activas</p>
+            {filtered.map((mission, i) => (
+              <motion.div
+                key={mission.id}
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: i * 0.05 }}
+              >
+                <MissionCard mission={mission} />
+              </motion.div>
+            ))}
+          </>
+        )}
       </div>
 
       <BottomNav />
@@ -247,10 +397,14 @@ export default function MissionsPage() {
 
                     <button
                       onClick={handleCreate}
-                      disabled={!newMission.title || !newMission.interestId}
+                      disabled={!newMission.title || !newMission.interestId || creating}
                       className="w-full py-4 bg-gradient-to-r from-mesh-coral to-orange-500 text-white font-bold rounded-2xl disabled:opacity-40 hover:opacity-90 transition-all"
                     >
-                      Crear Misión 🚀
+                      {creating ? (
+                        <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin mx-auto" />
+                      ) : (
+                        'Crear Misión 🚀'
+                      )}
                     </button>
                   </div>
                 )}

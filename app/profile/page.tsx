@@ -2,38 +2,13 @@
 
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
-import Image from 'next/image';
 import { CheckCircle, Shield, Edit3, Settings, Share2, LogOut } from 'lucide-react';
 import BottomNav from '@/components/BottomNav';
 import InterestBadge from '@/components/InterestBadge';
-import { loadOnboarding } from '@/lib/store';
-import { MOCK_PROFILES } from '@/lib/mock-data';
-import { UserProfile, OnboardingData } from '@/types';
-
-const AVATARS = [
-  'https://images.unsplash.com/photo-1535713875-d780754f349f?auto=format&fit=crop&w=400&h=400&q=80',
-  'https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=400&h=400&q=80',
-  'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=400&h=400&q=80',
-  'https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=400&h=400&q=80',
-  'https://images.unsplash.com/photo-1472099645785-5658abf4ff4e?auto=format&fit=crop&w=400&h=400&q=80',
-  'https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&w=400&h=400&q=80',
-];
-
-function onboardingToProfile(data: OnboardingData): UserProfile {
-  return {
-    id: 'me',
-    name: data.name,
-    age: parseInt(data.age) || 25,
-    location: data.location,
-    bio: 'Usuario de Mesh. Building connections through shared interests.',
-    photos: [AVATARS[data.avatarIndex] || AVATARS[0]],
-    interests: data.selectedInterests,
-    intentions: data.intentions,
-    prompts: data.prompts.filter((p) => p.answer),
-    badges: ['Early Adopter', 'New Member'],
-    isVerified: false,
-  };
-}
+import { createClient } from '@/lib/supabase/client';
+import { ALL_INTERESTS } from '@/lib/interests';
+import { Interest } from '@/types';
+import Link from 'next/link';
 
 const INTENTION_LABELS: Record<string, string> = {
   play: '🎮 Jugar',
@@ -44,32 +19,158 @@ const INTENTION_LABELS: Record<string, string> = {
   host: '🏠 Organizar',
   friends: '👥 Amigos',
   date: '💜 Citas',
+  collaborate: '🤝 Colaborar',
 };
 
+type ProfileData = {
+  id: string;
+  username: string;
+  display_name: string | null;
+  bio: string | null;
+  avatar_url: string | null;
+  birth_date: string | null;
+  location_city: string | null;
+  is_premium: boolean;
+  reputation_score: number;
+  interests: Array<{
+    interest: Interest;
+    intention: string[];
+  }>;
+};
+
+function dicebearUrl(seed: string) {
+  return `https://api.dicebear.com/9.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
+}
+
 export default function ProfilePage() {
-  const [profile, setProfile] = useState<UserProfile>(MOCK_PROFILES[0]);
-  const [onboardingData, setOnboardingData] = useState<OnboardingData | null>(null);
+  const [profile, setProfile] = useState<ProfileData | null>(null);
+  const [matchCount, setMatchCount] = useState(0);
+  const [missionCount, setMissionCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   useEffect(() => {
-    const data = loadOnboarding();
-    if (data) {
-      setOnboardingData(data);
-      setProfile(onboardingToProfile(data));
-    }
+    const load = async () => {
+      setLoading(true);
+      const supabase = createClient();
+
+      const { data: { user } } = await supabase.auth.getUser();
+
+      if (!user) {
+        setIsLoggedIn(false);
+        setLoading(false);
+        return;
+      }
+
+      setIsLoggedIn(true);
+
+      // Fetch profile with interests
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const { data: profileData } = await (supabase as any)
+        .from('profiles')
+        .select('*, user_interests(intention, interests(id, slug, name, emoji))')
+        .eq('id', user.id)
+        .single();
+
+      if (profileData) {
+        const interests = (profileData.user_interests || []).map(
+          (ui: Record<string, unknown>) => {
+            const dbInterest = ui.interests as Record<string, unknown> | null;
+            if (!dbInterest) return null;
+            const slug = dbInterest.slug as string;
+            const local = ALL_INTERESTS.find((i) => i.id === slug);
+            return {
+              interest: local || {
+                id: slug || (dbInterest.id as string),
+                name: (dbInterest.name as string) || slug,
+                emoji: (dbInterest.emoji as string) || '✨',
+                color: 'from-mesh-violet to-mesh-cyan',
+              },
+              intention: (ui.intention as string[]) || [],
+            };
+          }
+        ).filter(Boolean) as ProfileData['interests'];
+
+        setProfile({
+          id: profileData.id,
+          username: profileData.username,
+          display_name: profileData.display_name,
+          bio: profileData.bio,
+          avatar_url: profileData.avatar_url,
+          birth_date: profileData.birth_date,
+          location_city: profileData.location_city,
+          is_premium: profileData.is_premium,
+          reputation_score: profileData.reputation_score,
+          interests,
+        });
+      }
+
+      // Match count
+      const { count: mc } = await supabase
+        .from('matches')
+        .select('*', { count: 'exact', head: true })
+        .or(`user1_id.eq.${user.id},user2_id.eq.${user.id}`);
+      setMatchCount(mc || 0);
+
+      // Mission count
+      const { count: mmc } = await supabase
+        .from('missions')
+        .select('*', { count: 'exact', head: true })
+        .eq('creator_id', user.id);
+      setMissionCount(mmc || 0);
+
+      setLoading(false);
+    };
+
+    load();
   }, []);
 
-  const coverGradient = profile.interests[0]?.color || 'from-mesh-violet to-mesh-cyan';
+  const handleSignOut = async () => {
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    window.location.href = '/';
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-mesh-bg flex items-center justify-center max-w-md mx-auto">
+        <div className="w-8 h-8 border-2 border-mesh-violet/30 border-t-mesh-violet rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!isLoggedIn) {
+    return (
+      <div className="min-h-screen bg-mesh-bg flex flex-col max-w-md mx-auto">
+        <div className="flex-1 flex flex-col items-center justify-center px-8 text-center gap-4">
+          <div className="text-5xl">👤</div>
+          <h2 className="text-xl font-bold text-mesh-text">Inicia sesión para ver tu perfil</h2>
+          <p className="text-mesh-muted text-sm">Crea tu cuenta y empieza a conectar con personas que comparten tus intereses.</p>
+          <Link href="/auth" className="mt-2 px-6 py-3 bg-gradient-to-r from-mesh-violet to-mesh-violet-light text-white font-bold rounded-2xl hover:opacity-90 transition-all">
+            Entrar a Mesh
+          </Link>
+        </div>
+        <BottomNav />
+      </div>
+    );
+  }
+
+  const displayName = profile?.display_name || profile?.username || 'Usuario';
+  const avatarUrl = profile?.avatar_url || dicebearUrl(profile?.username || 'user');
+  const coverColor = profile?.interests?.[0]?.interest?.color || 'from-mesh-violet to-mesh-cyan';
+  const age = profile?.birth_date
+    ? Math.floor((Date.now() - new Date(profile.birth_date).getTime()) / (365.25 * 24 * 60 * 60 * 1000))
+    : null;
 
   return (
     <div className="min-h-screen bg-mesh-bg flex flex-col max-w-md mx-auto">
       <div className="flex-1 overflow-y-auto pb-28">
         {/* Cover + Avatar */}
         <div className="relative">
-          {/* Cover gradient */}
-          <div className={`h-40 bg-gradient-to-br ${coverGradient} relative overflow-hidden`}>
+          <div className={`h-40 bg-gradient-to-br ${coverColor} relative overflow-hidden`}>
             <div className="absolute inset-0 bg-black/20" />
-            {/* Pattern overlay */}
-            <div className="absolute inset-0 opacity-20"
+            <div
+              className="absolute inset-0 opacity-20"
               style={{
                 backgroundImage: 'radial-gradient(circle, rgba(255,255,255,0.3) 1px, transparent 1px)',
                 backgroundSize: '20px 20px',
@@ -91,16 +192,13 @@ export default function ProfilePage() {
           <div className="absolute -bottom-14 left-5">
             <div className="relative">
               <div className="w-28 h-28 rounded-2xl overflow-hidden border-4 border-mesh-bg shadow-xl">
-                <Image
-                  src={profile.photos[0]}
-                  alt={profile.name}
-                  width={112}
-                  height={112}
+                <img
+                  src={avatarUrl}
+                  alt={displayName}
                   className="w-full h-full object-cover"
-                  unoptimized
                 />
               </div>
-              {profile.isVerified && (
+              {profile?.is_premium && (
                 <div className="absolute -bottom-1 -right-1 w-7 h-7 bg-mesh-cyan rounded-full border-2 border-mesh-bg flex items-center justify-center">
                   <CheckCircle size={14} className="text-white" />
                 </div>
@@ -114,26 +212,34 @@ export default function ProfilePage() {
           {/* Name + edit */}
           <div className="flex items-start justify-between mb-1">
             <div>
-              <h1 className="text-2xl font-black text-mesh-text">{profile.name}</h1>
-              <p className="text-mesh-muted text-sm">{profile.age} · {profile.location}</p>
+              <h1 className="text-2xl font-black text-mesh-text">{displayName}</h1>
+              <p className="text-mesh-muted text-sm">
+                {age ? `${age}` : ''}
+                {age && profile?.location_city ? ' · ' : ''}
+                {profile?.location_city || ''}
+              </p>
+              <p className="text-mesh-muted text-xs mt-0.5">@{profile?.username}</p>
             </div>
-            <button className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-mesh-card border border-mesh-border text-mesh-muted text-xs font-medium hover:text-mesh-text hover:border-mesh-violet/40 transition-all">
+            <Link
+              href="/onboarding"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-mesh-card border border-mesh-border text-mesh-muted text-xs font-medium hover:text-mesh-text hover:border-mesh-violet/40 transition-all"
+            >
               <Edit3 size={12} />
               Editar
-            </button>
+            </Link>
           </div>
 
           {/* Bio */}
-          {profile.bio && (
+          {profile?.bio && (
             <p className="text-mesh-muted text-sm leading-relaxed mt-3 mb-4">{profile.bio}</p>
           )}
 
           {/* Stats */}
           <div className="grid grid-cols-3 gap-3 mb-6">
             {[
-              { value: '0', label: 'Matches' },
-              { value: profile.interests.length.toString(), label: 'Intereses' },
-              { value: '0', label: 'Misiones' },
+              { value: matchCount.toString(), label: 'Matches' },
+              { value: (profile?.interests?.length || 0).toString(), label: 'Intereses' },
+              { value: missionCount.toString(), label: 'Misiones' },
             ].map((stat) => (
               <div key={stat.label} className="bg-mesh-card rounded-xl border border-mesh-border p-3 text-center">
                 <div className="text-xl font-black text-mesh-text">{stat.value}</div>
@@ -143,15 +249,14 @@ export default function ProfilePage() {
           </div>
 
           {/* Interest Passport */}
-          <section className="mb-6">
-            <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
-              <span className="text-base">🌐</span>
-              Interest Passport
-            </h2>
-            <div className="space-y-3">
-              {profile.interests.map((interest) => {
-                const myIntentions = onboardingData?.intentions[interest.id] || [];
-                return (
+          {profile?.interests && profile.interests.length > 0 && (
+            <section className="mb-6">
+              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
+                <span className="text-base">🌐</span>
+                Interest Passport
+              </h2>
+              <div className="space-y-3">
+                {profile.interests.map(({ interest, intention }) => (
                   <div
                     key={interest.id}
                     className="bg-mesh-card rounded-2xl border border-mesh-border p-4"
@@ -162,14 +267,14 @@ export default function ProfilePage() {
                       </div>
                       <span className="font-semibold text-mesh-text">{interest.name}</span>
                     </div>
-                    {myIntentions.length > 0 ? (
+                    {intention.length > 0 ? (
                       <div className="flex flex-wrap gap-1.5">
-                        {myIntentions.map((intention) => (
+                        {intention.map((int) => (
                           <span
-                            key={intention}
+                            key={int}
                             className="text-[11px] px-2.5 py-1 rounded-full bg-mesh-violet/15 border border-mesh-violet/30 text-mesh-violet-light font-medium"
                           >
-                            {INTENTION_LABELS[intention] || intention}
+                            {INTENTION_LABELS[int] || int}
                           </span>
                         ))}
                       </div>
@@ -181,96 +286,72 @@ export default function ProfilePage() {
                       </div>
                     )}
                   </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Prompts */}
-          {profile.prompts.filter((p) => p.answer).length > 0 && (
-            <section className="mb-6">
-              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
-                <span className="text-base">💬</span>
-                Mi vibe
-              </h2>
-              <div className="space-y-3">
-                {profile.prompts.filter((p) => p.answer).map((prompt, i) => (
-                  <div key={i} className="bg-mesh-card rounded-2xl border border-mesh-border p-4">
-                    <p className="text-mesh-muted text-xs font-medium mb-1.5">{prompt.question}</p>
-                    <p className="text-mesh-text text-sm leading-relaxed">
-                      &ldquo;{prompt.answer}&rdquo;
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Badges */}
-          {profile.badges.length > 0 && (
-            <section className="mb-6">
-              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
-                <span className="text-base">🏅</span>
-                Badges
-              </h2>
-              <div className="flex flex-wrap gap-2">
-                {profile.badges.map((badge) => (
-                  <motion.div
-                    key={badge}
-                    whileHover={{ scale: 1.05 }}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-mesh-violet/20 to-mesh-cyan/20 border border-mesh-violet/30 text-mesh-violet-light text-xs font-semibold"
-                  >
-                    {badge}
-                  </motion.div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* Proof */}
-          {profile.proof && profile.proof.length > 0 && (
-            <section className="mb-6">
-              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
-                <Shield size={14} className="text-mesh-cyan" />
-                Proof
-              </h2>
-              <div className="space-y-2">
-                {profile.proof.map((p, i) => (
-                  <div key={i} className="flex items-center gap-3 bg-mesh-card rounded-xl border border-mesh-border px-4 py-3">
-                    <CheckCircle size={14} className="text-mesh-cyan" />
-                    <span className="text-sm text-mesh-text">{p.label}</span>
-                  </div>
                 ))}
               </div>
             </section>
           )}
 
           {/* Interests display */}
+          {profile?.interests && profile.interests.length > 0 && (
+            <section className="mb-6">
+              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
+                <span className="text-base">✨</span>
+                Intereses
+              </h2>
+              <div className="flex flex-wrap gap-2">
+                {profile.interests.map(({ interest }) => (
+                  <InterestBadge key={interest.id} interest={interest} selected />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Badges */}
           <section className="mb-6">
             <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
-              <span className="text-base">✨</span>
-              Intereses
+              <span className="text-base">🏅</span>
+              Badges
             </h2>
             <div className="flex flex-wrap gap-2">
-              {profile.interests.map((interest) => (
-                <InterestBadge key={interest.id} interest={interest} selected />
-              ))}
+              <motion.div
+                whileHover={{ scale: 1.05 }}
+                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-mesh-violet/20 to-mesh-cyan/20 border border-mesh-violet/30 text-mesh-violet-light text-xs font-semibold"
+              >
+                Early Adopter
+              </motion.div>
+              {(profile?.reputation_score || 0) > 0 && (
+                <motion.div
+                  whileHover={{ scale: 1.05 }}
+                  className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-mesh-violet/20 to-mesh-cyan/20 border border-mesh-violet/30 text-mesh-violet-light text-xs font-semibold"
+                >
+                  Rep: {profile?.reputation_score}
+                </motion.div>
+              )}
             </div>
           </section>
 
-          {/* Danger zone */}
+          {/* Reputation */}
+          {profile?.is_premium && (
+            <section className="mb-6">
+              <h2 className="text-sm font-bold text-mesh-text mb-3 flex items-center gap-2">
+                <Shield size={14} className="text-mesh-cyan" />
+                Verificación
+              </h2>
+              <div className="flex items-center gap-3 bg-mesh-card rounded-xl border border-mesh-border px-4 py-3">
+                <CheckCircle size={14} className="text-mesh-cyan" />
+                <span className="text-sm text-mesh-text">Cuenta Premium</span>
+              </div>
+            </section>
+          )}
+
+          {/* Sign out */}
           <div className="pt-4 border-t border-mesh-border">
             <button
-              onClick={() => {
-                if (typeof window !== 'undefined') {
-                  localStorage.clear();
-                  window.location.href = '/';
-                }
-              }}
+              onClick={handleSignOut}
               className="flex items-center gap-2 text-sm text-mesh-muted hover:text-red-400 transition-colors"
             >
               <LogOut size={14} />
-              Cerrar sesión y reiniciar
+              Cerrar sesión
             </button>
           </div>
         </div>

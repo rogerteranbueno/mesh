@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+
 import { motion, AnimatePresence } from 'framer-motion';
 import { Lightbulb, Bug, Sparkles, TrendingUp, Send, ChevronRight, Clock, CheckCircle2, XCircle, Rocket, Eye } from 'lucide-react';
 import Link from 'next/link';
@@ -23,38 +24,6 @@ const STATUS_CONFIG: Record<SuggestionStatus, { label: string; color: string; ic
   wontdo: { label: 'No por ahora', color: 'text-mesh-muted', icon: <XCircle size={12} /> },
 };
 
-// Mock suggestions for demo (replace with Supabase data in production)
-const MOCK_MY_SUGGESTIONS: Suggestion[] = [
-  {
-    id: 's1',
-    user_id: 'me',
-    type: 'interest',
-    title: 'Categoría: Skateboarding',
-    description: 'Para conectar con skaters locales y organizar sesiones.',
-    use_case: 'Quiero encontrar compañeros de skate en mi ciudad.',
-    votes_count: 89,
-    status: 'approved',
-    admin_notes: null,
-    roadmap_priority: 2,
-    is_anonymous: false,
-    created_at: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString(),
-  },
-  {
-    id: 's2',
-    user_id: 'me',
-    type: 'feature',
-    title: 'Modo grupo para salir en crew',
-    description: 'Poder hacer match en grupo, no solo individual.',
-    use_case: 'A veces quiero salir con mi crew de gaming.',
-    votes_count: 234,
-    status: 'approved',
-    admin_notes: null,
-    roadmap_priority: 1,
-    is_anonymous: false,
-    created_at: new Date(Date.now() - 14 * 24 * 60 * 60 * 1000).toISOString(),
-  },
-];
-
 export default function SuggestPage() {
   const [type, setType] = useState<SuggestionType>('feature');
   const [title, setTitle] = useState('');
@@ -63,7 +32,24 @@ export default function SuggestPage() {
   const [isAnonymous, setIsAnonymous] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitted, setSubmitted] = useState(false);
-  const [mySuggestions] = useState<Suggestion[]>(MOCK_MY_SUGGESTIONS);
+  const [mySuggestions, setMySuggestions] = useState<Suggestion[]>([]);
+
+  useEffect(() => {
+    const fetchMySuggestions = async () => {
+      try {
+        const res = await fetch('/api/suggestions?mine=true');
+        if (res.ok) {
+          const data = await res.json();
+          if (data.suggestions?.length > 0) {
+            setMySuggestions(data.suggestions);
+          }
+        }
+      } catch {
+        // no-op
+      }
+    };
+    fetchMySuggestions();
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

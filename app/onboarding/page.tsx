@@ -7,6 +7,7 @@ import { ChevronRight, ChevronLeft, Check, Sparkles } from 'lucide-react';
 import { ALL_INTERESTS } from '@/lib/interests';
 import { saveOnboarding } from '@/lib/store';
 import { Interest, Intention, OnboardingData } from '@/types';
+import { createClient } from '@/lib/supabase/client';
 
 const INTENTIONS: { id: Intention; emoji: string; label: string }[] = [
   { id: 'play', emoji: '🎮', label: 'Jugar juntos' },
@@ -98,7 +99,7 @@ export default function OnboardingPage() {
     if (step > 1) setStep((s) => s - 1);
   };
 
-  const handleFinish = () => {
+  const handleFinish = async () => {
     const data: OnboardingData = {
       selectedInterests,
       intentions,
@@ -112,6 +113,52 @@ export default function OnboardingPage() {
       avatarIndex,
     };
     saveOnboarding(data);
+
+    // Save to Supabase if authenticated
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        const username = `user_${user.id.slice(0, 8)}`;
+        const parsedAge = parseInt(age) || 25;
+        const today = new Date();
+        const birthYear = today.getFullYear() - parsedAge;
+        const birthDate = `${birthYear}-01-01`;
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const supabaseAny = supabase as any;
+        await supabaseAny.from('profiles').update({
+          username,
+          display_name: name || 'Usuario',
+          bio: null,
+          birth_date: birthDate,
+          age_verified: parsedAge >= 18,
+          location_city: location || 'CDMX',
+          avatar_url: `https://api.dicebear.com/9.x/avataaars/svg?seed=${username}`,
+        }).eq('id', user.id);
+
+        // Lookup interest UUIDs by slug and upsert user_interests
+        for (const interest of selectedInterests) {
+          const { data: interestRow } = await supabaseAny
+            .from('interests')
+            .select('id')
+            .eq('slug', interest.id)
+            .single();
+
+          if (interestRow?.id) {
+            await supabaseAny.from('user_interests').upsert({
+              user_id: user.id,
+              interest_id: interestRow.id,
+              intention: intentions[interest.id] || ['friends'],
+              intensity: 'casual',
+            });
+          }
+        }
+      }
+    } catch {
+      // Non-blocking: localStorage was already saved
+    }
+
     router.push('/discover');
   };
 

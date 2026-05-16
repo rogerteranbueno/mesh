@@ -1,15 +1,71 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { Users, Lock, Unlock, ChevronRight } from 'lucide-react';
 import BottomNav from '@/components/BottomNav';
 import { MOCK_CREWS } from '@/lib/mock-data';
-import { Crew } from '@/types';
+import { Crew, Interest } from '@/types';
+import { createClient } from '@/lib/supabase/client';
+import { ALL_INTERESTS } from '@/lib/interests';
 
-function CrewCard({ crew, onJoin }: { crew: Crew; onJoin: () => void }) {
+function dbToCrew(c: Record<string, unknown>): Crew {
+  const dbInterest = c.interest as Record<string, unknown> | null;
+  let interest: Interest = { id: 'general', name: 'General', emoji: '✨', color: 'from-mesh-violet to-mesh-cyan' };
+
+  if (dbInterest) {
+    const slug = dbInterest.slug as string;
+    const local = ALL_INTERESTS.find((i) => i.id === slug);
+    interest = local || {
+      id: slug || (dbInterest.id as string),
+      name: (dbInterest.name as string) || slug,
+      emoji: (dbInterest.emoji as string) || '✨',
+      color: 'from-mesh-violet to-mesh-cyan',
+    };
+  }
+
+  const membersData = c.members as Array<{ count: number }> | null;
+  const memberCount = membersData?.[0]?.count ?? (c.member_count as number) ?? 0;
+
+  return {
+    id: c.id as string,
+    name: c.name as string,
+    description: (c.description as string) || '',
+    interest,
+    members: memberCount,
+    maxMembers: (c.max_members as number) || 100,
+    tags: (c.tags as string[]) || [],
+    isOpen: !(c.is_private as boolean),
+  };
+}
+
+function CrewCard({ crew, onJoin, currentUserId }: { crew: Crew; onJoin: (id: string) => void; currentUserId: string | null }) {
   const [joined, setJoined] = useState(false);
-  const fillPercent = (crew.members / crew.maxMembers) * 100;
+  const [joining, setJoining] = useState(false);
+  const fillPercent = crew.maxMembers > 0 ? (crew.members / crew.maxMembers) * 100 : 0;
+
+  const handleJoin = async () => {
+    if (!currentUserId) {
+      window.location.href = '/auth';
+      return;
+    }
+    if (!crew.isOpen || joining) return;
+
+    setJoining(true);
+    const supabase = createClient();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error } = await (supabase as any).from('crew_members').upsert({
+      crew_id: crew.id,
+      user_id: currentUserId,
+      role: 'member',
+    });
+
+    if (!error) {
+      setJoined(true);
+      onJoin(crew.id);
+    }
+    setJoining(false);
+  };
 
   return (
     <motion.div
@@ -60,33 +116,30 @@ function CrewCard({ crew, onJoin }: { crew: Crew; onJoin: () => void }) {
           <div className="h-1.5 w-full bg-mesh-surface rounded-full overflow-hidden">
             <div
               className={`h-full rounded-full bg-gradient-to-r ${crew.interest.color} transition-all duration-500`}
-              style={{ width: `${fillPercent}%` }}
+              style={{ width: `${Math.min(100, fillPercent)}%` }}
             />
           </div>
         </div>
 
         {/* Tags */}
-        <div className="flex flex-wrap gap-1.5 mb-4">
-          {crew.tags.map((tag) => (
-            <span
-              key={tag}
-              className="text-[10px] px-2 py-0.5 rounded-full bg-mesh-surface text-mesh-muted border border-mesh-border"
-            >
-              #{tag}
-            </span>
-          ))}
-        </div>
+        {crew.tags.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-4">
+            {crew.tags.map((tag) => (
+              <span
+                key={tag}
+                className="text-[10px] px-2 py-0.5 rounded-full bg-mesh-surface text-mesh-muted border border-mesh-border"
+              >
+                #{tag}
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex gap-2">
           <button
-            onClick={() => {
-              if (crew.isOpen) {
-                setJoined(!joined);
-                if (!joined) onJoin();
-              }
-            }}
-            disabled={!crew.isOpen}
+            onClick={handleJoin}
+            disabled={!crew.isOpen || joining}
             className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-sm font-semibold transition-all active:scale-95 ${
               !crew.isOpen
                 ? 'bg-mesh-surface border border-mesh-border text-mesh-muted cursor-not-allowed'
@@ -100,6 +153,8 @@ function CrewCard({ crew, onJoin }: { crew: Crew; onJoin: () => void }) {
                 <Lock size={13} />
                 Solicitar acceso
               </>
+            ) : joining ? (
+              <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
             ) : joined ? (
               '✓ En el crew'
             ) : (
@@ -116,7 +171,39 @@ function CrewCard({ crew, onJoin }: { crew: Crew; onJoin: () => void }) {
 }
 
 export default function CrewsPage() {
+  const [crews, setCrews] = useState<Crew[]>([]);
   const [joinedCount, setJoinedCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const load = async () => {
+      setLoading(true);
+      const supabase = createClient();
+
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) setCurrentUserId(user.id);
+
+      const { data: dbCrews } = await supabase
+        .from('crews')
+        .select('*, interest:interests(*), members:crew_members(count)')
+        .eq('is_private', false)
+        .order('created_at', { ascending: false });
+
+      if (dbCrews && dbCrews.length > 0) {
+        setCrews(dbCrews.map((c) => dbToCrew(c as Record<string, unknown>)));
+      } else {
+        setCrews(MOCK_CREWS);
+      }
+
+      setLoading(false);
+    };
+
+    load();
+  }, []);
+
+  // Featured crew: the one with most members or first open crew
+  const featured = crews.find((c) => c.isOpen) || crews[0];
 
   return (
     <div className="min-h-screen bg-mesh-bg flex flex-col max-w-md mx-auto">
@@ -134,33 +221,47 @@ export default function CrewsPage() {
       </div>
 
       {/* Featured crew banner */}
-      <div className="px-5 mb-4">
-        <div className="relative bg-gradient-to-r from-mesh-violet to-mesh-cyan rounded-2xl p-4 overflow-hidden">
-          <div className="absolute top-0 right-0 text-8xl opacity-20">🤖</div>
-          <div className="relative">
-            <div className="text-xs font-bold text-white/60 uppercase tracking-wider mb-1">Destacado</div>
-            <h3 className="text-lg font-black text-white">AI Builders LATAM</h3>
-            <p className="text-white/70 text-xs mb-3">La crew más activa esta semana · 203 miembros</p>
-            <button className="px-4 py-1.5 bg-white text-mesh-violet font-bold text-xs rounded-lg hover:bg-white/90 transition-colors">
-              Ver crew →
-            </button>
+      {featured && (
+        <div className="px-5 mb-4">
+          <div className={`relative bg-gradient-to-r ${featured.interest.color} rounded-2xl p-4 overflow-hidden`}>
+            <div className="absolute top-0 right-0 text-8xl opacity-20">{featured.interest.emoji}</div>
+            <div className="relative">
+              <div className="text-xs font-bold text-white/60 uppercase tracking-wider mb-1">Destacado</div>
+              <h3 className="text-lg font-black text-white">{featured.name}</h3>
+              <p className="text-white/70 text-xs mb-3">{featured.members} miembros · {featured.interest.name}</p>
+              <button className="px-4 py-1.5 bg-white text-mesh-violet font-bold text-xs rounded-lg hover:bg-white/90 transition-colors">
+                Ver crew →
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Crews list */}
       <div className="flex-1 overflow-y-auto px-4 pb-28 space-y-4">
-        <p className="text-xs text-mesh-muted px-1">{MOCK_CREWS.length} crews activos</p>
-        {MOCK_CREWS.map((crew, i) => (
-          <motion.div
-            key={crew.id}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.07 }}
-          >
-            <CrewCard crew={crew} onJoin={() => setJoinedCount((c) => c + 1)} />
-          </motion.div>
-        ))}
+        {loading ? (
+          <div className="flex items-center justify-center py-16">
+            <div className="w-8 h-8 border-2 border-mesh-violet/30 border-t-mesh-violet rounded-full animate-spin" />
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-mesh-muted px-1">{crews.length} crews activos</p>
+            {crews.map((crew, i) => (
+              <motion.div
+                key={crew.id}
+                initial={{ opacity: 0, y: 20 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ delay: i * 0.07 }}
+              >
+                <CrewCard
+                  crew={crew}
+                  onJoin={() => setJoinedCount((c) => c + 1)}
+                  currentUserId={currentUserId}
+                />
+              </motion.div>
+            ))}
+          </>
+        )}
       </div>
 
       <BottomNav />
