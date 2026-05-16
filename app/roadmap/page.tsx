@@ -328,11 +328,10 @@ function RoadmapCard({
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
 export default function RoadmapPage() {
-  const [suggestions, setSuggestions] = useState<Suggestion[]>(MOCK_SUGGESTIONS);
+  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [typeFilter, setTypeFilter] = useState<SuggestionType | 'all'>('all');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
 
-  // Try to load from API (falls back to mock if unauthenticated)
   useEffect(() => {
     const fetchSuggestions = async () => {
       try {
@@ -340,12 +339,10 @@ export default function RoadmapPage() {
         const res = await fetch('/api/suggestions');
         if (res.ok) {
           const data = await res.json();
-          if (data.suggestions?.length > 0) {
-            setSuggestions(data.suggestions);
-          }
+          setSuggestions(data.suggestions || []);
         }
       } catch {
-        // Use mock data
+        setSuggestions([]);
       } finally {
         setLoading(false);
       }
